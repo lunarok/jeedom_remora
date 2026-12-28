@@ -29,14 +29,29 @@ class remora extends eqLogic {
 
   public static function cron() {
     $elogic = self::byLogicalId('teleinfo', 'remora');
-    if ($elogic->getIsEnable() == 1) {
+    if (is_object($elogic) && $elogic->getIsEnable() == 1) {
       $elogic->getTeleinfo();
     }
     $elogic = self::byLogicalId('chauffeeau', 'remora');
-    if ($elogic->getIsEnable() == 1) {
+    if (is_object($elogic) && $elogic->getIsEnable() == 1) {
       $elogic->getCEStatus();
     }
     self::getStatusAll();
+  }
+
+  /**
+   * Enregistre une valeur, sans erreur si l'équipement ou la commande a été supprimé
+   */
+  public static function saveInfo($_eqLogic, $_logicalId, $_value) {
+    if (!is_object($_eqLogic)) {
+      return;
+    }
+    $cmd = remoraCmd::byEqLogicIdAndLogicalId($_eqLogic->getId(), $_logicalId);
+    if (is_object($cmd)) {
+      $cmd->setConfiguration('value', $_value);
+      $cmd->save();
+      $cmd->event($_value);
+    }
   }
 
   public static function getTeleinfo() {
@@ -60,16 +75,23 @@ class remora extends eqLogic {
         $obj = $spark->getResult();
         $ticall = $obj['result'];
       } else {
-        log::add('remora', 'error', 'Teleinfo Erreur d\'appel ' . $spark->getError()) . ' source ' . $spark->getErrorSource();
+        log::add('remora', 'error', 'Teleinfo Erreur d\'appel ' . $spark->getError() . ' source ' . $spark->getErrorSource());
         return false;
       }
     }
 
       $tinfo = json_decode($ticall);
+      if (!is_object($tinfo) && !is_array($tinfo)) {
+        log::add('remora', 'error', 'Réponse Teleinfo invalide');
+        return false;
+      }
       log::add('remora', 'debug', 'Retour Teleinfo ' . print_r($tinfo,true));
       foreach($tinfo as $key => $value ) {
         log::add('remora', 'debug', 'Retour Teleinfo ' . $key . ' valeur ' . $value);
         $remora = self::byLogicalId('teleinfo', 'remora');
+        if (!is_object($remora)) {
+          return false;
+        }
         $cmdlogic = remoraCmd::byEqLogicIdAndLogicalId($remora->getId(),$key);
         if (!is_object($cmdlogic)) {
           $cmdlogic = new remoraCmd();
@@ -78,7 +100,7 @@ class remora extends eqLogic {
           $cmdlogic->setEqType('remora');
           $cmdlogic->setLogicalId($key);
           $cmdlogic->setType('info');
-          if ($remora->id == 'PTEC' || $remora->id == 'OPTARIF') {
+          if ($key == 'PTEC' || $key == 'OPTARIF') {
             $cmdlogic->setSubType('string');
           } else {
             $cmdlogic->setSubType('numeric');
@@ -102,6 +124,10 @@ class remora extends eqLogic {
       $devRequest = new com_http($devAddr);
       $devResult = $devRequest->exec();
       $jsonob = json_decode($devResult);
+      if (!isset($jsonob->{'relais'})) {
+        log::add('remora', 'error', 'Réponse relais invalide');
+        return false;
+      }
       $result = $jsonob->{'relais'};
     } else {
       $accessToken = config::byKey('token', 'remora', 0);
@@ -114,15 +140,12 @@ class remora extends eqLogic {
         $obj = $spark->getResult();
         $result = $obj['result'];
       } else {
-        log::add('remora', 'error', 'Teleinfo Erreur d\'appel ' . $spark->getError()) . ' source ' . $spark->getErrorSource();
+        log::add('remora', 'error', 'Teleinfo Erreur d\'appel ' . $spark->getError() . ' source ' . $spark->getErrorSource());
         return false;
       }
     }
       log::add('remora', 'debug', 'getCEStatus ' . $result);
-        $remoraCmd = remoraCmd::byEqLogicIdAndLogicalId($this->getId(),'status');
-        $remoraCmd->setConfiguration('value', $result);
-        $remoraCmd->save();
-        $remoraCmd->event($result);
+        self::saveInfo($this, 'status', $result);
 
     return ;
   }
@@ -146,7 +169,7 @@ class remora extends eqLogic {
         $obj = $spark->getResult();
         $result = $obj['result'];
       } else {
-        log::add('remora', 'error', 'Teleinfo Erreur d\'appel ' . $spark->getError()) . ' source ' . $spark->getErrorSource();
+        log::add('remora', 'error', 'Teleinfo Erreur d\'appel ' . $spark->getError() . ' source ' . $spark->getErrorSource());
         return false;
       }
     }
@@ -158,43 +181,43 @@ class remora extends eqLogic {
         $izone ++;
         if (config::byKey('type', 'remora', 0) == "esp") {
           $fp = "fp$izone";
-          $value = $result->{$fp};
+          $value = isset($result->{$fp}) ? $result->{$fp} : null;
         } else {
           $sparkzone = $izone - 1;
-          $value = $result[$sparkzone];
+          $value = isset($result[$sparkzone]) ? $result[$sparkzone] : null;
+        }
+        if ($value === null) {
+          continue;
         }
         $logical = 'zone' . $izone;
         log::add('remora', 'debug', 'Retour Status zone ' . $izone . ' valeur ' . $value);
         $remora = self::byLogicalId($logical, 'remora');
-        $remoraCmd = remoraCmd::byEqLogicIdAndLogicalId($remora->getId(),'status');
-        $remoraCmd->setConfiguration('value', $value);
-        $remoraCmd->save();
-        $remoraCmd->event($value);
+        self::saveInfo($remora, 'status', $value);
       }
 
       if (config::byKey('type', 'remora', 0) == "esp") {
         $devAddr = 'http://' . $addr . '/delestage';
         $devRequest = new com_http($devAddr);
         $devResult = $devRequest->exec();
-        $retour = $devResult[0];
-        $json = json_decode($retour);
+        $json = json_decode($devResult, true);
+        if (!isset($json['niveau'])) {
+          log::add('remora', 'debug', 'Réponse délestage invalide : ' . $devResult);
+          return false;
+        }
         $result = $json['niveau'];
       } else {
         if($spark->getVariable($deviceid, "nivdelest") == true) {
           $obj = $spark->getResult();
           $result = $obj['result'];
         } else {
-          log::add('remora', 'error', 'Teleinfo Erreur d\'appel ' . $spark->getError()) . ' source ' . $spark->getErrorSource();
+          log::add('remora', 'error', 'Teleinfo Erreur d\'appel ' . $spark->getError() . ' source ' . $spark->getErrorSource());
           return false;
         }
       }
 
           log::add('remora', 'debug', 'Retour Status nivdelest valeur ' . $result);
           $remora = self::byLogicalId('global', 'remora');
-          $remoraCmd = remoraCmd::byEqLogicIdAndLogicalId($remora->getId(),'nivdelest');
-          $remoraCmd->setConfiguration('value', $value);
-          $remoraCmd->save();
-          $remoraCmd->event($value);
+          self::saveInfo($remora, 'nivdelest', $result);
     return ;
   }
 
@@ -219,17 +242,14 @@ class remora extends eqLogic {
       if($spark->callFunction($deviceid, "setfp", $params) == true) {
 
       } else {
-        log::add('remora', 'error', 'Erreur d\'appel ' . $spark->getError()) . ' source ' . $spark->getErrorSource();
+        log::add('remora', 'error', 'Erreur d\'appel ' . $spark->getError() . ' source ' . $spark->getErrorSource());
         return false;
       }
     }
 
         $logical = 'zone' . $zone;
         $remora = self::byLogicalId($logical, 'remora');
-        $remoraCmd = remoraCmd::byEqLogicIdAndLogicalId($remora->getId(),'status');
-        $remoraCmd->setConfiguration('value', $request);
-        $remoraCmd->save();
-        $remoraCmd->event($request);
+        self::saveInfo($remora, 'status', $request);
   }
 
   public static function remoraRelais($request) {
@@ -250,16 +270,13 @@ class remora extends eqLogic {
       if($spark->callFunction($deviceid, "relais", $request) == true) {
 
       } else {
-        log::add('remora', 'error', 'Erreur d\'appel ' . $spark->getError()) . ' source ' . $spark->getErrorSource();
+        log::add('remora', 'error', 'Erreur d\'appel ' . $spark->getError() . ' source ' . $spark->getErrorSource());
         return false;
       }
     }
 
         $remora = self::byLogicalId('chauffeeau', 'remora');
-        $remoraCmd = remoraCmd::byEqLogicIdAndLogicalId($remora->getId(),'status');
-        $remoraCmd->setConfiguration('value', $request);
-        $remoraCmd->save();
-        $remoraCmd->event($request);
+        self::saveInfo($remora, 'status', $request);
 
   }
 
@@ -275,7 +292,7 @@ class remora extends eqLogic {
         $remora->setEqType_name('remora');
         $remora->setLogicalId($logical);
         $remora->setName('Zone ' . $izone);
-        $remora->setIsEnable(true);
+        $remora->setIsEnable(1);
         $remora->save();
         $remora->setLogicalId('zone' . $izone);
         $remora->setConfiguration('zone', $izone);
@@ -359,7 +376,7 @@ class remora extends eqLogic {
       $remora->setLogicalId($logical);
       $remora->setName('Global');
       $remora->setConfiguration('zone', '0');
-      $remora->setIsEnable(true);
+      $remora->setIsEnable(1);
       $remora->save();
     }
     $remoraCmd = remoraCmd::byEqLogicIdAndLogicalId($remora->getId(),'confort');
@@ -434,7 +451,7 @@ class remora extends eqLogic {
       $remora->setEqType_name('remora');
       $remora->setLogicalId($logical);
       $remora->setName('Téléinfo');
-      $remora->setIsEnable(true);
+      $remora->setIsEnable(1);
       $remora->save();
     }
 
@@ -447,7 +464,7 @@ class remora extends eqLogic {
       $remora->setLogicalId($logical);
       $remora->setName('Chauffe-Eau');
       $remora->setConfiguration('chauffeeau', '1');
-      $remora->setIsEnable(true);
+      $remora->setIsEnable(1);
       $remora->save();
     }
     $remoraCmd = remoraCmd::byEqLogicIdAndLogicalId($remora->getId(),'on');
@@ -506,7 +523,7 @@ class remoraCmd extends cmd {
       $request = $this->getConfiguration('request');
       switch ($this->getSubType()) {
         case 'slider':
-        $request = str_replace('#slider#', $value, $request);
+        $request = str_replace('#slider#', $_options['slider'], $request);
         break;
         case 'color':
         $request = str_replace('#color#', $_options['color'], $request);
